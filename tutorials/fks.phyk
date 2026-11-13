@@ -1,0 +1,71 @@
+physika.seed(0)
+
+# Feynman-Kac solver for u_t + 1/2 Tr(σσᵀ Hess u) + ∇u·μ + f(t,x,u,σᵀ∇u) = 0, u(T,x) = g(x).
+# Instance: μ = mu0·1, σ = sig0·I, f = -r·u (discount), ξ = 0, T = 1, g(x) = |x|².
+# Closed form: u(0,0) = exp(-r)·d·(mu0² + sig0²).
+
+mu0: ℝ = 0.5
+sig0: ℝ = 1.0
+r: ℝ = 0.1
+
+def f(u: ℝ, r: ℝ): ℝ:
+    return -r * u
+
+def g(X: ℝ[1, d]): ℝ:
+    return sum(X[0] * X[0])
+
+class Feynman_Kac(W: ℝ[d, d], b: ℝ[1, d], u0: ℝ[1], d: ℕ, nt: ℕ):
+    XN: ℝ[1, d]
+    def net(X: ℝ[1, d]): ℝ[1, d]:
+        return X @ this.W + this.b
+    def λ(dW: ℝ[nt, d], dt: ℝ) -> ℝ:
+        X: ℝ[1, d] = zeros(1, this.d)
+        u: ℝ = this.u0[0]
+        for n:ℕ(this.nt):
+            dWn: ℝ[1, d] = [dW[n]]
+            z: ℝ[1, d] = this.net(X)
+            u = u - f(u, r) * dt + sum(z[0] * dWn[0])
+            X = X + mu0 * dt + sig0 * dWn
+        this.XN = X
+        return u
+    def loss(dW: ℝ[nt, d], dt: ℝ): ℝ:
+        u_hat: ℝ = this(dW, dt)
+        diff: ℝ = g(this.XN) - u_hat
+        return diff * diff
+    def train(epochs: ℕ, paths: ℕ, lr: ℝ, dt: ℝ, sdt: ℝ): ℝ[epochs]:
+        losses: ℝ[epochs] = for i:ℕ(epochs) -> i*0
+        for epoch:ℕ(epochs):
+            total = 0
+            for p:ℕ(paths):
+                dW: ℝ[nt, d] = for n:ℕ(this.nt) -> ε: ℝ[d] ~ Normal(0.0, sdt, this.d)
+                L = this.loss(dW, dt)
+                learnable_grads = grad(L, this.learnable_params)
+                this.update_params(lr, learnable_grads)
+                total += this.loss(dW, dt)
+            epoch_loss = total/paths
+            losses[epoch] = epoch_loss
+            print(epoch_loss)
+        return losses
+    def update_params(lr: ℝ, learnable_grads: ℝ[m]):
+        this.W = this.W - lr * learnable_grads[0]
+        this.b = this.b - lr * learnable_grads[1]
+        this.u0 = this.u0 - lr * learnable_grads[2]
+
+d: ℝ, nt: ℝ = 2, 4
+dt: ℝ = 1.0 / nt
+sdt: ℝ = sqrt(dt)
+
+s: ℝ = sqrt(2.0 / (d + d)) * 0.1
+W: ℝ[d, d] = for i:ℕ(d) -> ε: ℝ[d] ~ Normal(0.0, s, d)
+b: ℝ[1, d] = zeros(1, d)
+u0: ℝ[1] = [0.0]
+
+fk: Feynman_Kac = Feynman_Kac(W, b, u0, d, nt)
+print(DEVICE)
+
+epochs: ℕ = 1
+paths: ℕ = 10
+lr: ℝ = 0.01
+losses: ℝ[epochs] = fk.train(epochs, paths, lr, dt, sdt)
+print(losses[-1])
+print(fk.u0)
