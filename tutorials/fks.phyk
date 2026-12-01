@@ -1,71 +1,109 @@
 physika.seed(0)
 
-# Feynman-Kac solver for u_t + 1/2 Tr(σσᵀ Hess u) + ∇u·μ + f(t,x,u,σᵀ∇u) = 0, u(T,x) = g(x).
-# Instance: μ = mu0·1, σ = sig0·I, f = -r·u (discount), ξ = 0, T = 1, g(x) = |x|².
-# Closed form: u(0,0) = exp(-r)·d·(mu0² + sig0²).
 
-mu0: ℝ = 0.5
-sig0: ℝ = 1.0
-r: ℝ = 0.1
+r: ℝ = 0.1        
+σ0: ℝ = 0.2       
+S0: ℝ = 1.0       
 
-def f(u: ℝ, r: ℝ): ℝ:
+def I(n: ℕ): ℝ[n, n]:
+    eye: ℝ[n, n] = zeros(n, n)
+    for i:ℕ(n):
+        eye[i, i] = 1.0
+    return eye
+
+def tanh(a: ℝ[p, q]): ℝ[p, q]:
+    return (exp(a) - exp(-a)) / (exp(a) + exp(-a))
+
+def μ(t: ℝ, X: ℝ[1, d]): ℝ[1, d]:
+    return r * X
+
+def σ(d: ℕ, t: ℝ, X: ℝ[1, d]): ℝ[d, d]:
+    return σ0 * I(d) * X
+
+def f(t: ℝ, X: ℝ[1, d], u: ℝ, z: ℝ[1, d]): ℝ:
     return -r * u
 
 def g(X: ℝ[1, d]): ℝ:
     return sum(X[0] * X[0])
 
-class Feynman_Kac(W: ℝ[d, d], b: ℝ[1, d], u0: ℝ[1], d: ℕ, nt: ℕ):
+def time_update(d: ℕ, t: ℝ, X: ℝ[1, d], ΔW: ℝ[1, d], Δt: ℝ): ℝ[1, d]:
+    return X + μ(t, X) * Δt + ΔW @ σ(d, t, X)
+
+def forward_iteration(t: ℝ, X: ℝ[1, d], u: ℝ, z: ℝ[1, d], ΔW: ℝ[1, d], Δt: ℝ): ℝ:
+    return u - f(t, X, u, z) * Δt + sum(z[0] * ΔW[0])
+
+class FeynmanKac(Wt: ℝ[1, k], W1: ℝ[d, k], b1: ℝ[1, k], W2: ℝ[k, k], b2: ℝ[1, k], W3: ℝ[k, d], b3: ℝ[1, d], u0: ℝ[1], d: ℕ, Nt: ℕ):
     XN: ℝ[1, d]
-    def net(X: ℝ[1, d]): ℝ[1, d]:
-        return X @ this.W + this.b
-    def λ(dW: ℝ[nt, d], dt: ℝ) -> ℝ:
-        X: ℝ[1, d] = zeros(1, this.d)
-        u: ℝ = this.u0[0]
-        for n:ℕ(this.nt):
-            dWn: ℝ[1, d] = [dW[n]]
-            z: ℝ[1, d] = this.net(X)
-            u = u - f(u, r) * dt + sum(z[0] * dWn[0])
-            X = X + mu0 * dt + sig0 * dWn
+    def spatial_gradient(t: ℝ, X: ℝ[1, d]): ℝ[1, d]:    
+        h1: ℝ[1, k] = tanh(X @ this.W1 + t * this.Wt + this.b1)
+        h2: ℝ[1, k] = tanh(h1 @ this.W2 + this.b2)
+        return h2 @ this.W3 + this.b3
+    def λ(ΔW: ℝ[Nt, d], Δt: ℝ) -> ℝ:    
+        X: ℝ[1, d] = ξ                 
+        u: ℝ = this.u0[0]              
+        for n:ℕ(this.Nt):
+            t: ℝ = n * Δt
+            ΔWn: ℝ[1, d] = [ΔW[n]]
+            z: ℝ[1, d] = this.spatial_gradient(t, X)
+            u = forward_iteration(t, X, u, z, ΔWn, Δt)
+            X = time_update(this.d, t, X, ΔWn, Δt)
         this.XN = X
         return u
-    def loss(dW: ℝ[nt, d], dt: ℝ): ℝ:
-        u_hat: ℝ = this(dW, dt)
-        diff: ℝ = g(this.XN) - u_hat
-        return diff * diff
-    def train(epochs: ℕ, paths: ℕ, lr: ℝ, dt: ℝ, sdt: ℝ): ℝ[epochs]:
-        losses: ℝ[epochs] = for i:ℕ(epochs) -> i*0
+    def loss(ΔW: ℝ[Nt, d], Δt: ℝ): ℝ:   
+        u_hat: ℝ = this(ΔW, Δt)
+        e: ℝ = g(this.XN) - u_hat
+        return e * e
+    def train(epochs: ℕ, paths: ℕ, lr: ℝ, Δt: ℝ, sqrtΔt: ℝ): ℝ[epochs]:
+        losses: ℝ[epochs] = zeros(epochs)
         for epoch:ℕ(epochs):
             total = 0
             for p:ℕ(paths):
-                dW: ℝ[nt, d] = for n:ℕ(this.nt) -> ε: ℝ[d] ~ Normal(0.0, sdt, this.d)
-                L = this.loss(dW, dt)
+                ΔW: ℝ[Nt, d] = for n:ℕ(this.Nt) -> ε: ℝ[d] ~ Normal(0.0, sqrtΔt, this.d)
+                L = this.loss(ΔW, Δt)
                 learnable_grads = grad(L, this.learnable_params)
                 this.update_params(lr, learnable_grads)
-                total += this.loss(dW, dt)
+                total += this.loss(ΔW, Δt)
             epoch_loss = total/paths
             losses[epoch] = epoch_loss
             print(epoch_loss)
         return losses
     def update_params(lr: ℝ, learnable_grads: ℝ[m]):
-        this.W = this.W - lr * learnable_grads[0]
-        this.b = this.b - lr * learnable_grads[1]
-        this.u0 = this.u0 - lr * learnable_grads[2]
+        this.Wt = this.Wt - lr * learnable_grads[0]
+        this.W1 = this.W1 - lr * learnable_grads[1]
+        this.b1 = this.b1 - lr * learnable_grads[2]
+        this.W2 = this.W2 - lr * learnable_grads[3]
+        this.b2 = this.b2 - lr * learnable_grads[4]
+        this.W3 = this.W3 - lr * learnable_grads[5]
+        this.b3 = this.b3 - lr * learnable_grads[6]
+        this.u0 = this.u0 - lr * learnable_grads[7]
 
-d: ℝ, nt: ℝ = 2, 4
-dt: ℝ = 1.0 / nt
-sdt: ℝ = sqrt(dt)
+# toy scale: d = 2 assets, N = Nt = 4 Euler steps on [0, T], T = 1, hidden width k = 8 (H = 2 layers)
+d: ℝ, Nt: ℝ, k: ℝ = 2, 4, 8
+T: ℝ = 1.0
+Δt: ℝ = T / Nt
+sqrtΔt: ℝ = sqrt(Δt)
+ξ: ℝ[1, d] = for i:ℕ(1) -> for j:ℕ(d) -> j * 0.0 + S0
 
-s: ℝ = sqrt(2.0 / (d + d)) * 0.1
-W: ℝ[d, d] = for i:ℕ(d) -> ε: ℝ[d] ~ Normal(0.0, s, d)
-b: ℝ[1, d] = zeros(1, d)
+s1: ℝ = sqrt(2.0 / (d + k))
+s2: ℝ = sqrt(2.0 / (k + k))
+Wt: ℝ[1, k] = zeros(1, k)
+W1: ℝ[d, k] = for i:ℕ(d) -> ε: ℝ[k] ~ Normal(0.0, s1, k)
+b1: ℝ[1, k] = zeros(1, k)
+W2: ℝ[k, k] = for i:ℕ(k) -> ε: ℝ[k] ~ Normal(0.0, s2, k)
+b2: ℝ[1, k] = zeros(1, k)
+W3: ℝ[k, d] = for i:ℕ(k) -> ε: ℝ[d] ~ Normal(0.0, s1, d)
+b3: ℝ[1, d] = zeros(1, d)
 u0: ℝ[1] = [0.0]
 
-fk: Feynman_Kac = Feynman_Kac(W, b, u0, d, nt)
+fk: FeynmanKac = FeynmanKac(Wt, W1, b1, W2, b2, W3, b3, u0, d, Nt)
 print(DEVICE)
 
 epochs: ℕ = 1
 paths: ℕ = 10
 lr: ℝ = 0.01
-losses: ℝ[epochs] = fk.train(epochs, paths, lr, dt, sdt)
+losses: ℝ[epochs] = fk.train(epochs, paths, lr, Δt, sqrtΔt)
 print(losses[-1])
+
+u_exact: ℝ = exp((r + σ0 * σ0) * T) * g(ξ)
 print(fk.u0)
+print(u_exact)
