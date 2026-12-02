@@ -32,19 +32,18 @@ def time_update(d: ℕ, t: ℝ, X: ℝ[1, d], ΔW: ℝ[1, d], Δt: ℝ): ℝ[1, 
 def forward_iteration(t: ℝ, X: ℝ[1, d], u: ℝ, z: ℝ[1, d], ΔW: ℝ[1, d], Δt: ℝ): ℝ:
     return u - f(t, X, u, z) * Δt + sum(z[0] * ΔW[0])
 
-class FeynmanKac(Wt: ℝ[1, k], W1: ℝ[d, k], b1: ℝ[1, k], W2: ℝ[k, k], b2: ℝ[1, k], W3: ℝ[k, d], b3: ℝ[1, d], u0: ℝ[1], d: ℕ, Nt: ℕ):
+class FeynmanKac(W1: ℝ[Nt, d, k], b1: ℝ[Nt, 1, k], W2: ℝ[Nt, k, d], b2: ℝ[Nt, 1, d], u0: ℝ[1], d: ℕ, Nt: ℕ):
     XN: ℝ[1, d]
-    def spatial_gradient(t: ℝ, X: ℝ[1, d]): ℝ[1, d]:    
-        h1: ℝ[1, k] = tanh(X @ this.W1 + t * this.Wt + this.b1)
-        h2: ℝ[1, k] = tanh(h1 @ this.W2 + this.b2)
-        return h2 @ this.W3 + this.b3
+    def spatial_gradient(n: ℕ, X: ℝ[1, d]): ℝ[1, d]:
+        h: ℝ[1, k] = tanh(X @ this.W1[n] + this.b1[n])
+        return h @ this.W2[n] + this.b2[n]
     def λ(ΔW: ℝ[Nt, d], Δt: ℝ) -> ℝ:    
         X: ℝ[1, d] = ξ                 
         u: ℝ = this.u0[0]              
         for n:ℕ(this.Nt):
             t: ℝ = n * Δt
             ΔWn: ℝ[1, d] = [ΔW[n]]
-            z: ℝ[1, d] = this.spatial_gradient(t, X)
+            z: ℝ[1, d] = this.spatial_gradient(n, X)
             u = forward_iteration(t, X, u, z, ΔWn, Δt)
             X = time_update(this.d, t, X, ΔWn, Δt)
         this.XN = X
@@ -68,16 +67,13 @@ class FeynmanKac(Wt: ℝ[1, k], W1: ℝ[d, k], b1: ℝ[1, k], W2: ℝ[k, k], b2:
             print(epoch_loss)
         return losses
     def update_params(lr: ℝ, learnable_grads: ℝ[m]):
-        this.Wt = this.Wt - lr * learnable_grads[0]
-        this.W1 = this.W1 - lr * learnable_grads[1]
-        this.b1 = this.b1 - lr * learnable_grads[2]
-        this.W2 = this.W2 - lr * learnable_grads[3]
-        this.b2 = this.b2 - lr * learnable_grads[4]
-        this.W3 = this.W3 - lr * learnable_grads[5]
-        this.b3 = this.b3 - lr * learnable_grads[6]
-        this.u0 = this.u0 - lr * learnable_grads[7]
+        this.W1 = this.W1 - lr * learnable_grads[0]
+        this.b1 = this.b1 - lr * learnable_grads[1]
+        this.W2 = this.W2 - lr * learnable_grads[2]
+        this.b2 = this.b2 - lr * learnable_grads[3]
+        this.u0 = this.u0 - lr * learnable_grads[4]
 
-# toy scale: d = 2 assets, N = Nt = 4 Euler steps on [0, T], T = 1, hidden width k = 8 (H = 2 layers)
+# toy scale: d = 2 assets, N = Nt = 4 Euler steps on [0, T], T = 1, one small net per step (1 hidden layer, width k = 8)
 d: ℝ, Nt: ℝ, k: ℝ = 2, 4, 8
 T: ℝ = 1.0
 Δt: ℝ = T / Nt
@@ -85,17 +81,13 @@ sqrtΔt: ℝ = sqrt(Δt)
 ξ: ℝ[1, d] = for i:ℕ(1) -> for j:ℕ(d) -> j * 0.0 + S0
 
 s1: ℝ = sqrt(2.0 / (d + k))
-s2: ℝ = sqrt(2.0 / (k + k))
-Wt: ℝ[1, k] = zeros(1, k)
-W1: ℝ[d, k] = for i:ℕ(d) -> ε: ℝ[k] ~ Normal(0.0, s1, k)
-b1: ℝ[1, k] = zeros(1, k)
-W2: ℝ[k, k] = for i:ℕ(k) -> ε: ℝ[k] ~ Normal(0.0, s2, k)
-b2: ℝ[1, k] = zeros(1, k)
-W3: ℝ[k, d] = for i:ℕ(k) -> ε: ℝ[d] ~ Normal(0.0, s1, d)
-b3: ℝ[1, d] = zeros(1, d)
+W1: ℝ[Nt, d, k] = for n:ℕ(Nt) -> for i:ℕ(d) -> ε: ℝ[k] ~ Normal(0.0, s1, k)
+b1: ℝ[Nt, 1, k] = zeros(Nt, 1, k)
+W2: ℝ[Nt, k, d] = for n:ℕ(Nt) -> for i:ℕ(k) -> ε: ℝ[d] ~ Normal(0.0, s1, d)
+b2: ℝ[Nt, 1, d] = zeros(Nt, 1, d)
 u0: ℝ[1] = [0.0]
 
-fk: FeynmanKac = FeynmanKac(Wt, W1, b1, W2, b2, W3, b3, u0, d, Nt)
+fk: FeynmanKac = FeynmanKac(W1, b1, W2, b2, u0, d, Nt)
 print(DEVICE)
 
 epochs: ℕ = 1
